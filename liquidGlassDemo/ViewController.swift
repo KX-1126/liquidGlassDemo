@@ -10,16 +10,14 @@ import MetalKit
 
 class ViewController: UIViewController {
     
-    struct Vertex {
-        var position: SIMD2<Float>
-        var color: SIMD4<Float>
+    struct Uniforms {
+        var resolution: SIMD2<Float>
     }
     
     private var mtkView: MTKView!
     private var device: MTLDevice!
     private var commandQueue: MTLCommandQueue!
     private var pipelineState: MTLRenderPipelineState!
-    private var vertexBuffer: MTLBuffer!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -35,7 +33,6 @@ class ViewController: UIViewController {
         
         setupMTKView()
         setupPipeline()
-        setupVertices()
     }
     
     private func setupMTKView() {
@@ -54,8 +51,8 @@ class ViewController: UIViewController {
             fatalError("can not load metal lib")
         }
         
-        let vertexFunction = library.makeFunction(name: "vertex_main")
-        let fragmentFunction = library.makeFunction(name: "fragment_main")
+        let vertexFunction = library.makeFunction(name: "vertex_sdf_main")
+        let fragmentFunction = library.makeFunction(name: "fragment_sdf_main")
         
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = vertexFunction
@@ -69,16 +66,6 @@ class ViewController: UIViewController {
         }
     }
     
-    private func setupVertices() {
-        let vertices: [Vertex] = [
-            Vertex(position: [ 0.0,  0.6], color: [1.0, 0.0, 0.0, 1.0]), // 上
-            Vertex(position: [-0.6, -0.6], color: [0.0, 1.0, 0.0, 1.0]), // 左下
-            Vertex(position: [ 0.6, -0.6], color: [0.0, 0.0, 1.0, 1.0])  // 右下
-        ]
-        
-        let length = MemoryLayout<Vertex>.stride * vertices.count
-        vertexBuffer = device.makeBuffer(bytes: vertices, length: length, options: [])
-    }
 }
 
 extension ViewController: MTKViewDelegate {
@@ -95,11 +82,17 @@ extension ViewController: MTKViewDelegate {
             return
         }
         
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
+        var uniforms = Uniforms(resolution: SIMD2<Float>(
+            Float(view.drawableSize.width),
+            Float(view.drawableSize.height)
+        ))
         
+        encoder.setRenderPipelineState(pipelineState)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        
+        encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
