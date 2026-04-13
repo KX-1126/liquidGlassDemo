@@ -13,8 +13,16 @@ struct VertexOut {
     float2 uv;
 };
 
+struct BallData {
+    float2 position;
+    float radius;
+    float padding;
+};
+
 struct Uniforms {
     float2 resolution;
+    uint ballCount;
+    float smoothK;
 };
 
 float smooth_min(float a, float b, float k) {
@@ -56,28 +64,25 @@ vertex VertexOut vertex_sdf_main(uint vertexID [[vertex_id]]) {
 }
 
 fragment float4 fragment_sdf_main(VertexOut in [[stage_in]],
-                              constant Uniforms& uniforms [[buffer(0)]]) {
+                                  const device BallData *balls [[buffer(0)]],
+                                  constant Uniforms& uniforms [[buffer(1)]]) {
     float2 uv = in.uv;
     
     float2 p = uv * 2.0 - 1.0;
     
     p.x *= uniforms.resolution.x / uniforms.resolution.y;
     
-    // 两个固定圆的位置
-    float2 centerA = float2(0.0, -0.28);
-    float2 centerB = float2(0.0, 0.35);
+    float sdf = 1e6;
     
-    float radiusA = 0.26;
-    float radiusB = 0.30;
+    for (uint i = 0; i < uniforms.ballCount; i++ ) {
+        float d = sdf_circle(p, balls[i].position, balls[i].radius);
+        if (i == 0) {
+            sdf = d;
+        } else {
+            sdf = smooth_min(sdf, d, uniforms.smoothK);
+        }
+    }
     
-    float sdfA = sdf_circle(p, centerA, radiusA);
-    float sdfB = sdf_circle(p, centerB, radiusB);
-    
-    // k 越大，融合越明显
-    float k = 0.22;
-    float sdf = smooth_min(sdfA, sdfB, k);
-    
-    // 边缘抗锯齿
     float aa = 2.0 / uniforms.resolution.y;
     float shape = 1.0 - smoothstep(-aa, aa, sdf);
     
