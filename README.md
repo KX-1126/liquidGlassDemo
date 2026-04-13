@@ -2,6 +2,8 @@
 
 A Metal-based iOS demo that replicates Apple's **Liquid Glass** visual effect.
 
+> **Note:** This implementation is not production-ready — it is intended purely for learning and exploring the underlying techniques.
+
 ## What's inside
 
 This project explores how to recreate the fluid, organic animations seen in Apple's Liquid Glass design language using **Metal shaders** and **Signed Distance Fields (SDF)**.

@@ -36,23 +36,29 @@ class ViewController: UIViewController {
     private let smoothK: Float = 0.18
     private let originalRadius: Float = 0.1
 
-    // MARK: - 状态机
+    // MARK: - State Machine
     private enum AnimationState {
-        case merged       // 静止：合并态
-        case splitting    // 动画中：分裂
-        case split        // 静止：分离态
-        case merging      // 动画中：融合
+        case merged       // idle: fully merged
+        case splitting    // animating: splitting apart
+        case split        // idle: fully split
+        case merging      // animating: merging back
     }
     private var animState: AnimationState = .merged
-    /// 分裂进度 0 = 完全合并，1 = 完全分离
+    /// Split progress: 0 = fully merged, 1 = fully split
     private var splitProgress: Float = 0.0
-    /// 每帧推进速度（1.0 / (动画时长 * 60fps)）
+    /// Progress increment per frame (1.0 / (duration * 60fps))
     private let animSpeed: Float = 1.0 / (0.8 * 60)
     
     // MARK: - UI
     private var controlPanel: UIView!
     private var mergeButton: UIButton!
     private var splitButton: UIButton!
+    
+    // MARK: - Icon Overlay
+    private var iconOverlay: UIView!
+    private var ellipsisIcon: UIImageView!   // shown when merged
+    private var editIcon: UIImageView!       // shown on left ball when split
+    private var settingsIcon: UIImageView!   // shown on right ball when split
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -69,6 +75,7 @@ class ViewController: UIViewController {
         setupMTKView()
         setupPipeline()
         setupBalls()
+        setupIconOverlay()
         setupControlPanel()
         setupDisplayLink()
     }
@@ -86,6 +93,77 @@ class ViewController: UIViewController {
         mtkView.isPaused = true
         self.view.addSubview(mtkView)
         self.mtkView = mtkView
+    }
+    
+    // MARK: - Icon Overlay
+    
+    private func setupIconOverlay() {
+        iconOverlay = UIView(frame: mtkView.bounds)
+        iconOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        iconOverlay.isUserInteractionEnabled = true  // allow subviews to receive taps
+        mtkView.addSubview(iconOverlay)
+        
+        let config = UIImage.SymbolConfiguration(pointSize: 28, weight: .medium)
+        ellipsisIcon = makeIconImageView(symbol: "ellipsis", config: config)
+        editIcon     = makeIconImageView(symbol: "square.and.pencil", config: config)
+        settingsIcon = makeIconImageView(symbol: "gearshape", config: config)
+        
+        // hide split icons initially
+        editIcon.alpha     = 0
+        settingsIcon.alpha = 0
+        
+        // tap ellipsis to trigger split
+        ellipsisIcon.isUserInteractionEnabled = true
+        let tap = UITapGestureRecognizer(target: self, action: #selector(onEllipsisTapped))
+        ellipsisIcon.addGestureRecognizer(tap)
+        
+        iconOverlay.addSubview(ellipsisIcon)
+        iconOverlay.addSubview(editIcon)
+        iconOverlay.addSubview(settingsIcon)
+    }
+    
+    private func makeIconImageView(symbol: String, config: UIImage.SymbolConfiguration) -> UIImageView {
+        let image = UIImage(systemName: symbol, withConfiguration: config)
+        let iv = UIImageView(image: image)
+        iv.tintColor = .black
+        iv.contentMode = .center
+        iv.bounds = CGRect(x: 0, y: 0, width: 56, height: 56)
+        return iv
+    }
+    
+    /// Converts shader NDC position (aspect-corrected) to MTKView screen coordinates.
+    private func ballToScreen(_ position: SIMD2<Float>) -> CGPoint {
+        let size = mtkView.bounds.size
+        guard size.width > 0, size.height > 0 else { return .zero }
+        // inverse of: p.x = (uv.x*2-1)*aspect, p.y = uv.y*2-1
+        let aspect = Float(size.width / size.height)
+        let uvX = CGFloat(position.x / aspect + 1) / 2
+        let uvY = CGFloat(position.y + 1) / 2
+        return CGPoint(x: uvX * size.width, y: uvY * size.height)
+    }
+    
+    private func updateIconPositions() {
+        let rightPos = ballToScreen(balls[1].position)  // fixed right ball
+        let leftPos  = ballToScreen(balls[0].position)  // splitting left ball
+        
+        ellipsisIcon.center = rightPos
+        editIcon.center     = leftPos
+        settingsIcon.center = rightPos
+        
+        let t = CGFloat(splitProgress)
+        
+        // fade out ellipsis with increasing blur
+        ellipsisIcon.alpha = 1 - t
+        let blurRadius = Double(t) * 10.0
+        if let blurFilter = CIFilter(name: "CIGaussianBlur") {
+            blurFilter.setValue(blurRadius, forKey: kCIInputRadiusKey)
+            ellipsisIcon.layer.filters = blurRadius > 0.1 ? [blurFilter] : []
+        }
+        
+        // new icons fade in only after splitProgress > 0.7
+        let newT = max(0, (t - 0.7) / 0.3)
+        editIcon.alpha     = newT
+        settingsIcon.alpha = newT
     }
     
     private func setupControlPanel() {
@@ -134,6 +212,10 @@ class ViewController: UIViewController {
     private func updateButtonStates() {
         mergeButton.isEnabled = (animState == .split)
         splitButton.isEnabled = (animState == .merged)
+    }
+    
+    @objc private func onEllipsisTapped() {
+        onSplitTapped()
     }
     
     @objc private func onMergeTapped() {
@@ -196,7 +278,7 @@ class ViewController: UIViewController {
     }
     
     @objc private func step() {
-        // 推进动画进度
+        // advance animation progress
         switch animState {
         case .splitting:
             splitProgress = min(splitProgress + animSpeed, 1.0)
@@ -216,10 +298,11 @@ class ViewController: UIViewController {
         
         updateBalls()
         uploadBallsToGPU()
+        updateIconPositions()
         mtkView.draw()
     }
     
-    /// 三次 easeInOut 缓动
+    /// Cubic ease-in-out curve.
     private func easeInOut(_ t: Float) -> Float {
         return t * t * (3 - 2 * t)
     }
@@ -227,16 +310,16 @@ class ViewController: UIViewController {
     private func updateBalls() {
         let easedT = easeInOut(splitProgress)
         
-        // 右球固定，球整体上移（Y = 0.15）
+        // right ball stays fixed; balls are shifted up (Y = 0.15)
         let fixedX: Float = 0.14
         let fixedY: Float = 0.15
         balls[1].position = SIMD2<Float>(fixedX, fixedY)
         
-        // 左球从右球位置分裂到左侧
-        let maxOffset: Float = 0.44
+        // left ball travels from the fixed point to the left
+        let maxOffset: Float = 0.28
         balls[0].position = SIMD2<Float>(fixedX - maxOffset * easedT, fixedY)
         
-        // 补偿 smooth_min 导致的膨胀
+        // compensate for the boundary inflation caused by smooth_min
         let centerDistance = simd_length(balls[1].position - balls[0].position)
         let gap = centerDistance - 2 * originalRadius
         let h = max(smoothK - max(gap, 0), 0) / smoothK
